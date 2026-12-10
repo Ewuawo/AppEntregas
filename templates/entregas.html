@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>App de Entregas</title>
     
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@latest/dist/leaflet-routing-machine.css" />
-    <script src="https://unpkg.com/leaflet-routing-machine@latest/dist/leaflet-routing-machine.js"></script>
-    
     <style>
         /* =========================================
            ESTILOS BASE (PC)
            ========================================= */
+        *, *::before, *::after { box-sizing: border-box; }
+        .info-entrega { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+        .botones-accion { flex: 0 0 88px; }
+        .tarjeta-entrega { gap: 12px; }
+        #estado-formulario { margin: 8px 0 0; }
         body { font-family: Arial, sans-serif; margin: 0; padding: 10px; background-color: #f8f9fa; transition: background 0.3s; }
         
         .panel-contadores { 
@@ -29,12 +29,10 @@
         .contenedor-principal { display: flex; gap: 15px; flex-wrap: wrap; }
         
         .lista-entregas {
-            flex: 1; min-width: 300px; background: white; border-radius: 8px; padding: 10px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1); max-height: 500px; overflow-y: auto; transition: background 0.3s;
+            flex: 1; width: 100%; background: white; border-radius: 8px; padding: 10px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1); min-width: 0; overflow: visible; transition: background 0.3s;
         }
         
-        .mapa-contenedor { flex: 2; min-width: 300px; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        #map { height: 500px; width: 100%; background-color: #ddd; }
 
         .tarjeta-entrega {
             border-bottom: 1px solid #eee; padding: 10px 0; display: flex; justify-content: space-between; align-items: center;
@@ -65,10 +63,8 @@
             /* --- LAYOUT --- */
             .formulario { display: none; }
             .contenedor-principal { flex-direction: column; }
-            .lista-entregas { width: 100%; min-width: 100%; }
+            .lista-entregas { width: 100%; min-width: 0; }
             
-            /* Ocultamos el mapa por completo */
-            .mapa-contenedor { display: none !important; }
         }
     </style>
 </head>
@@ -91,6 +87,7 @@
         <input type="text" id="direccion" placeholder="Dirección (Ej: Bolivar 1334)" required>
         <input type="text" id="destinatario" placeholder="Destinatario / Cliente" required>
         <button onclick="agregarEntrega()" style="background: #0056b3; color: white; padding: 8px 15px; border: none; border-radius: 4px; cursor: pointer;">Guardar Destino</button>
+        <p id="estado-formulario" role="status" aria-live="polite"></p>
     </div>
 
     <div class="contenedor-principal">
@@ -100,169 +97,116 @@
             <div id="contenedor-lista"></div>
         </div>
 
-        <!-- Mapa (Solo se verá en la PC) -->
-        <div class="mapa-contenedor" id="mapa-padre">
-            <div id="map"></div>
-        </div>
     </div>
 
     <script>
-        // 1. Detectar si es celular
-        const esCelular = window.innerWidth <= 768;
-
-        // 2. Solo inicializamos el mapa si NO es celular
-        let map = null;
-        if (!esCelular) {
-            map = L.map('map').setView([-27.4692, -58.8306], 13);
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
-        } else {
-            // Si es celular, destruimos el contenedor del mapa para que no ocupe lugar en el HTML
-            const mapaPadre = document.getElementById('mapa-padre');
-            if (mapaPadre) mapaPadre.remove(); 
-        }
-
-        let marcadores = [];
-        let entregasActuales = [];
-
-        const iconoEntrega = L.divIcon({
-            html: '<img src="/static/damgata.jpeg" style="width: 100%; height: 100%; object-fit: contain;">',
-            className: 'custom-icon', 
-            iconSize: [40, 40], 
-            iconAnchor: [20, 40] 
-        });
-
-        async function cargarEntregas(moverMapaA = null) {
-            const response = await fetch('/api/entregas');
-            const nuevasEntregas = await response.json();
-            
-            if (entregasActuales.length > 0 && nuevasEntregas.length > entregasActuales.length) {
-                alert("🔔 ¡ATENCIÓN! La oficina acaba de agregar un nuevo destino.");
-            }
-            entregasActuales = nuevasEntregas;
-
-            document.getElementById('contador-pendientes').innerText = nuevasEntregas.length;
-            document.getElementById('hora-actualizacion').innerText = new Date().toLocaleTimeString();
-
-            // Solo limpiamos marcadores si el mapa existe (o sea, si estamos en la PC)
-            if (map) {
-                marcadores.forEach(m => map.removeLayer(m));
-                marcadores = [];
-            }
-            
-            const contenedorLista = document.getElementById('contenedor-lista');
-            contenedorLista.innerHTML = '';
-            let bounds = L.latLngBounds();
-
-            if (nuevasEntregas.length === 0) {
-                contenedorLista.innerHTML = '<p style="color: #888; text-align: center;">No hay entregas pendientes. ¡Buen trabajo!</p>';
-            }
-
-            nuevasEntregas.forEach(entrega => {
-                // Solo dibujamos en el mapa si estamos en la PC
-                if (!esCelular && entrega.latitud && entrega.longitud) {
-                    const marker = L.marker([entrega.latitud, entrega.longitud], {icon: iconoEntrega}).addTo(map);
-                    const botonesHtml = `
-                        <div style="text-align: center; margin-top: 10px; display: flex; flex-direction: column; gap: 5px;">
-                            <button onclick="completarEntrega(${entrega.id})" style="background-color: #28a745; color: white; border: none; padding: 8px 12px; border-radius: 5px; cursor: pointer; font-weight: bold;">✅ Entregado</button>
-                        </div>`;
-                    marker.bindPopup(`<b>🛵 ${entrega.destinatario}</b><br>📍 ${entrega.direccion}${botonesHtml}`);
-                    marcadores.push(marker);
-                    bounds.extend([entrega.latitud, entrega.longitud]);
-
-                    if (moverMapaA && moverMapaA === entrega.destinatario) {
-                        map.setView([entrega.latitud, entrega.longitud], 16); 
-                        marker.openPopup(); 
-                    }
+        let ultimaSolicitud = 0;
+        let ultimaAplicada = 0;
+        let guardando = false;
+        async function cargarEntregas() {
+            const solicitud = ++ultimaSolicitud;
+            try {
+                const response = await fetch('/api/entregas');
+                if (response.status === 401) { window.location.href = '/login'; return; }
+                if (!response.ok) throw new Error('Error al cargar');
+                const entregas = await response.json();
+                if (!Array.isArray(entregas)) throw new Error('Respuesta inválida');
+                if (solicitud < ultimaAplicada) return;
+                ultimaAplicada = solicitud;
+                document.getElementById('contador-pendientes').textContent = entregas.length;
+                document.getElementById('hora-actualizacion').textContent = new Date().toLocaleTimeString();
+                const lista = document.getElementById('contenedor-lista');
+                const fragmento = document.createDocumentFragment();
+                if (!entregas.length) {
+                    const mensaje = document.createElement('p');
+                    mensaje.textContent = 'No hay entregas pendientes. ¡Buen trabajo!';
+                    fragmento.appendChild(mensaje);
                 }
-
-                // Creamos la tarjeta para la lista
-                const tarjeta = document.createElement('div');
-                tarjeta.className = 'tarjeta-entrega';
-                
-                // Lógica del botón "Ir": En PC traza ruta, en celular abre Google Maps
-                let botonIrHTML = '';
-                if (esCelular) {
-                    // Abre la app de mapas nativa del celular
-                    botonIrHTML = `<a href="https://www.google.com/maps/dir/?api=1&destination=${entrega.latitud},${entrega.longitud}" target="_blank" class="btn-ruta" style="text-decoration:none; text-align:center;">📍 Ir</a>`;
-                } else {
-                    // En PC usa Leaflet Routing
-                    botonIrHTML = `<button class="btn-ruta" onclick="trazarRuta(${entrega.latitud}, ${entrega.longitud})">📍 Ir</button>`;
+                for (const entrega of entregas) {
+                    const tarjeta = document.createElement('div');
+                    tarjeta.className = 'tarjeta-entrega';
+                    const info = document.createElement('div');
+                    info.className = 'info-entrega';
+                    const titulo = document.createElement('h4');
+                    titulo.textContent = entrega.direccion;
+                    const detalle = document.createElement('p');
+                    detalle.textContent = '👤 ' + (entrega.destinatario || '');
+                    info.append(titulo, detalle);
+                    const acciones = document.createElement('div');
+                    acciones.className = 'botones-accion';
+                    const ir = document.createElement('a');
+                    ir.className = 'btn-ruta';
+                    ir.textContent = '📍 Ir';
+                    ir.style.cssText = 'text-decoration:none;text-align:center;';
+                    ir.target = '_blank';
+                    ir.rel = 'noopener noreferrer';
+                    ir.href = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(entrega.direccion + ', Corrientes, Corrientes, Argentina');
+                    const listo = document.createElement('button');
+                    listo.className = 'btn-entregado';
+                    listo.textContent = '✅ Listo';
+                    listo.addEventListener('click', () => completarEntrega(entrega.id, listo));
+                    acciones.append(ir, listo);
+                    tarjeta.append(info, acciones);
+                    fragmento.appendChild(tarjeta);
                 }
-
-                tarjeta.innerHTML = `
-                    <div class="info-entrega">
-                        <h4>${entrega.direccion}</h4>
-                        <p>👤 ${entrega.destinatario}</p>
-                    </div>
-                    <div class="botones-accion">
-                        ${botonIrHTML}
-                        <button class="btn-entregado" onclick="completarEntrega(${entrega.id})">✅ Listo</button>
-                    </div>
-                `;
-                contenedorLista.appendChild(tarjeta);
-            });
-            
-            if (map && !moverMapaA && marcadores.length > 0) {
-                map.fitBounds(bounds, {padding: [50, 50]});
+                lista.replaceChildren(fragmento);
+            } catch (error) {
+                console.error(error);
+                document.getElementById('hora-actualizacion').textContent = 'Error de conexión';
             }
         }
 
         async function agregarEntrega() {
-            const dir = document.getElementById('direccion').value;
-            const dest = document.getElementById('destinatario').value;
-            if (!dir || !dest) return alert("Completa ambos campos");
-
+            if (guardando) return;
+            const direccion = document.getElementById('direccion');
+            const destinatario = document.getElementById('destinatario');
+            const estado = document.getElementById('estado-formulario');
+            const dir = direccion.value.trim();
+            const dest = destinatario.value.trim();
+            if (!dir || !dest) { estado.textContent = 'Completá ambos campos.'; return; }
             const btn = document.querySelector('.formulario button');
-            btn.innerText = "Buscando..."; btn.disabled = true;
-
+            guardando = true;
+            btn.disabled = true;
+            btn.textContent = 'Guardando...';
+            estado.textContent = '';
             try {
                 const response = await fetch('/api/entregas', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ direccion: dir, destinatario: dest })
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({direccion: dir, destinatario: dest})
                 });
-                const result = await response.json();
-                document.getElementById('direccion').value = '';
-                document.getElementById('destinatario').value = '';
-                
-                if (result.encontrado === false) alert("⚠️ Se guardó, pero no se ubicó en el mapa exacto.");
-                cargarEntregas(result.encontrado ? dest : null); 
+                if (response.status === 401) { window.location.href = '/login'; return; }
+                if (!response.ok) throw new Error('Error al guardar');
+                direccion.value = '';
+                destinatario.value = '';
+                estado.textContent = '✓ Destino guardado.';
+                direccion.focus();
+                await cargarEntregas();
             } catch (error) {
-                alert("Error al guardar.");
+                estado.textContent = 'No se pudo confirmar el guardado. Revisá la lista antes de reintentar.';
             } finally {
-                btn.innerText = "Guardar Destino"; btn.disabled = false;
+                guardando = false;
+                btn.disabled = false;
+                btn.textContent = 'Guardar Destino';
             }
         }
 
-        async function completarEntrega(id) {
-            if(confirm("¿Confirmás que esta entrega ya fue realizada?")) {
-                await fetch(`/api/entregas/${id}/completar`, { method: 'PUT' });
-                cargarEntregas(); 
+        async function completarEntrega(id, boton) {
+            if (!confirm('¿Confirmás que esta entrega ya fue realizada?')) return;
+            boton.disabled = true;
+            try {
+                const response = await fetch('/api/entregas/' + id + '/completar', {method: 'PUT'});
+                if (response.status === 401) { window.location.href = '/login'; return; }
+                if (!response.ok) throw new Error('Error al completar');
+                await cargarEntregas();
+            } catch (error) {
+                alert('No se pudo confirmar la entrega. Revisá la conexión.');
+            } finally {
+                boton.disabled = false;
             }
         }
-
-        // TrazarRuta solo se usa en la PC
-        function trazarRuta(lat, lon) {
-            if (!lat || !lon || !map) return;
-            
-            navigator.geolocation.getCurrentPosition((position) => {
-                const latRepartidor = position.coords.latitude;
-                const lonRepartidor = position.coords.longitude;
-                if (window.rutaActual) { map.removeControl(window.rutaActual); }
-
-                window.rutaActual = L.Routing.control({
-                    waypoints: [ L.latLng(latRepartidor, lonRepartidor), L.latLng(lat, lon) ],
-                    language: 'es', show: false,
-                    lineOptions: { styles: [{color: '#007bff', weight: 5}] },
-                    createMarker: function() { return null; }
-                }).addTo(map);
-            }, () => {
-                alert("Activá el GPS para trazar la ruta.");
-            });
-        }
-
         cargarEntregas();
-        setInterval(() => { cargarEntregas(); }, 30000);
+        setInterval(cargarEntregas, 30000);
     </script>
 </body>
 </html>
